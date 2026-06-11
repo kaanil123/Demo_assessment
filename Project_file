@@ -1,0 +1,1044 @@
+_Setup/database_schema.sql
+create database Demo
+
+CREATE OR REPLACE TABLE employees (
+   emp_id INT,
+   emp_name STRING,
+   DEPARTMENT string,
+   salary NUMBER
+)
+
+DATA_RETENTION_TIME_IN_DAYS=1;
+--   Snowflake has a function called data retension where we can backup the data without any special function high cost   Time tavel
+
+
+desc table employees
+
+SELECT * FROM employees
+
+SHOW FILE FORMATS;
+
+--   To load the CSV File
+CREATE OR REPLACE FILE FORMAT MY_CSV_FORMAT
+TYPE =CSV,
+FIELD_DELIMITER = ',',
+SKIP_HEADER=1,
+FIELD_OPTIONALLY_ENCLOSED_BY='"';
+
+DESC FILE FORMAT MY_CSV_FORMAT
+DESC TABLE EMPLOYEES
+
+create stage my_internal_stage
+
+DELETE FROM EMPLOYEES WHERE EMP_ID=1
+
+SELECT * FROM EMPLOYEES BEFORE (STATEMENT => '01c460b3-0001-e8e5-000d-933a000441ae')
+
+SELECT * FROM EMPLOYEES BEFORE (OFFSET => -60*12)
+
+INSERT INTO EMPLOYEES
+SELECT * FROM EMPLOYEES BEFORE (OFFSET => -60*14)
+
+MINUS 
+SELECT * FROM EMPLOYEES
+MINUS
+SELECT * FROM EMPLOYEES BEFORE (OFFSET => -60*14);
+
+
+
+DELETE FROM EMPLOYEES
+
+
+SELECT  emp_id,COUNT(*) FROM EMPLOYEES
+ 
+GROUP BY  EMP_ID   
+HAVING  COUNT(*) >1 
+order by emp_id;
+
+DELETE FROM EMPLOYEES;
+
+
+SELECT * FROM EMPLOYEES;
+
+DELETE FROM EMPLOYEES
+
+INSERT INTO EMPLOYEES
+SELECT * FROM EMPLOYEES BEFORE (OFFSET => -60*55)
+
+--SELECT * FROM EMPLOYEES BEFORE(STATEMENT =>'01c46100-0001-e8ea-000d-933a0004546e')
+SELECT * FROM EMPLOYEES BEFORE (STATEMENT => '01c460b3-0001-e8e5-000d-933a000441ae')
+
+
+
+--ZERO - COPY CLONE
+Create table employess_BKP CLONE EMPLOYEES
+
+SELECT * FROM employess_BKP
+
+
+
+
+
+Copy into employees
+from @my_internal_stag
+--files = ("employees1.csv,employee2.csv,employee3.csv,")
+file_FORMAT = (
+TYPE = CSV
+ SKIP_HEADER = 1 
+ 
+)
+PATTERN = ',*\.CSV';
+
+_ingestion/file_formats.sql and ingestion stages
+
+
+
+create or replace schema RAW;
+create or replace schema CURATED;
+--create or replace schema OPS;
+--create or replace schema API;
+
+create or replace file format RAW.FF_CSV
+  type = csv
+  skip_header = 1
+  field_optionally_enclosed_by = '"'
+  null_if = ('', 'NULL', 'null');
+
+create or replace file format RAW.FF_JSON type = json strip_outer_array = true;
+create or replace file format RAW.FF_PARQUET type = parquet;
+create or replace file format RAW.FF_XML type = xml;
+
+-- External stage = production auto-ingest
+create or replace stage RAW.EXT_INGEST_STAGE
+  url = 's3://<bucket>/snowflake-ingest/'
+  storage_integration = <storage_integration>;
+
+-- Internal stage = backfill/manual replay
+create or replace stage RAW.INT_BACKFILL_STAGE;
+
+create or replace table RAW.CSV_ORDERS_TEXT (
+  file_name string,
+  row_number number,
+  order_id_txt string,
+  customer_id_txt string,
+  order_ts_txt string,
+  amount_txt string,
+  status_txt string,
+  load_ts timestamp_ntz default current_timestamp(),
+  load_id string default uuid_string()
+);
+
+create or replace table RAW.JSON_ORDERS_RAW (
+  file_name string,
+  payload variant,
+  load_ts timestamp_ntz default current_timestamp(),
+  load_id string default uuid_string()
+);
+
+create or replace table RAW.PARQUET_ORDERS_RAW (
+  file_name string,
+  payload variant,
+  load_ts timestamp_ntz default current_timestamp(),
+  load_id string default uuid_string()
+);
+
+create or replace table RAW.XML_ORDERS_RAW (
+  file_name string,
+  payload variant,
+  load_ts timestamp_ntz default current_timestamp(),
+  load_id string default uuid_string()
+);
+
+create or replace table OPS.DLQ_ORDERS (
+  source_format string,
+  file_name string,
+  row_key string,
+  error_reason string,
+  raw_record variant,
+  load_ts timestamp_ntz default current_timestamp(),
+  load_id string
+);
+
+create or replace table OPS.LOAD_AUDIT (
+  pipeline_name string,
+  batch_id string,
+  source_format string,
+  rows_loaded number,
+  rows_rejected number,
+  status string,
+  audit_ts timestamp_ntz default current_timestamp()
+);
+
+create or replace pipe RAW.PIPE_CSV auto_ingest = true as
+copy into RAW.CSV_ORDERS_TEXT
+  (file_name, row_number, order_id_txt, customer_id_txt, order_ts_txt, amount_txt, status_txt)
+from (
+  select
+    metadata$filename,
+    metadata$file_row_number,
+    t.$1, t.$2, t.$3, t.$4, t.$5
+  from @RAW.EXT_INGEST_STAGE/csv/ t
+)
+file_format = (format_name = RAW.FF_CSV)
+on_error = 'CONTINUE';
+
+create or replace pipe RAW.PIPE_JSON auto_ingest = true as
+copy into RAW.JSON_ORDERS_RAW (file_name, payload)
+from (
+  select metadata$filename, $1
+  from @RAW.EXT_INGEST_STAGE/json/ (file_format => RAW.FF_JSON)
+)
+on_error = 'CONTINUE';
+
+create or replace pipe RAW.PIPE_PARQUET auto_ingest = true as
+copy into RAW.PARQUET_ORDERS_RAW (file_name, payload)
+from (
+  select metadata$filename, $1
+  from @RAW.EXT_INGEST_STAGE/parquet/ (file_format => RAW.FF_PARQUET)
+)
+on_error = 'CONTINUE';
+
+create or replace pipe RAW.PIPE_XML auto_ingest = true as
+copy into RAW.XML_ORDERS_RAW (file_name, payload)
+from (
+  select metadata$filename, $1
+  from @RAW.EXT_INGEST_STAGE/xml/ (file_format => RAW.FF_XML)
+)
+on_error = 'CONTINUE';
+
+
+
+
+
+
+create or replace stream RAW.STR_CSV on table RAW.CSV_ORDERS_TEXT;
+create or replace stream RAW.STR_JSON on table RAW.JSON_ORDERS_RAW;
+create or replace stream RAW.STR_PARQUET on table RAW.PARQUET_ORDERS_RAW;
+create or replace stream RAW.STR_XML on table RAW.XML_ORDERS_RAW;
+
+create or replace table CURATED.ORDERS (
+  ingest_key string,
+  source_format string,
+  order_id number,
+  customer_id string,
+  order_ts timestamp_ntz,
+  amount number(18,2),
+  status string,
+  file_name string,
+  load_id string,
+  created_ts timestamp_ntz default current_timestamp(),
+  updated_ts timestamp_ntz default current_timestamp()
+);
+
+create or replace procedure OPS.SP_PROCESS_ORDERS()
+returns string
+language sql
+as
+$$
+begin
+
+  create or replace temporary table TMP_ORDERS as
+  select
+      sha2(concat_ws('|','CSV',file_name,row_number::string),256) as ingest_key,
+      'CSV' as source_format,
+      file_name,
+      load_id,
+      try_cast(order_id_txt as number) as order_id,
+      customer_id_txt as customer_id,
+      try_cast(order_ts_txt as timestamp_ntz) as order_ts,
+      try_cast(amount_txt as number(18,2)) as amount,
+      status_txt as status,
+      object_construct(
+        'order_id_txt', order_id_txt,
+        'customer_id_txt', customer_id_txt,
+        'order_ts_txt', order_ts_txt,
+        'amount_txt', amount_txt,
+        'status_txt', status_txt
+      ) as raw_record,
+      case
+        when try_cast(order_id_txt as number) is null then 'Invalid ORDER_ID'
+        when try_cast(order_ts_txt as timestamp_ntz) is null then 'Invalid ORDER_TS'
+        when try_cast(amount_txt as number(18,2)) is null then 'Invalid AMOUNT'
+        else null
+      end as error_reason
+  from RAW.STR_CSV
+  where metadata$action = 'INSERT'
+
+  union all
+
+  select
+      sha2(concat_ws('|','JSON',file_name,coalesce(payload:order_id::string,payload:id::string)),256) as ingest_key,
+      'JSON' as source_format,
+      file_name,
+      load_id,
+      try_cast(coalesce(payload:order_id::string,payload:id::string) as number) as order_id,
+      payload:customer_id::string as customer_id,
+      try_cast(payload:order_ts::string as timestamp_ntz) as order_ts,
+      try_cast(payload:amount::string as number(18,2)) as amount,
+      payload:status::string as status,
+      payload as raw_record,
+      case
+        when try_cast(coalesce(payload:order_id::string,payload:id::string) as number) is null then 'Invalid ORDER_ID'
+        when try_cast(payload:order_ts::string as timestamp_ntz) is null then 'Invalid ORDER_TS'
+        when try_cast(payload:amount::string as number(18,2)) is null then 'Invalid AMOUNT'
+        else null
+      end as error_reason
+  from RAW.STR_JSON
+  where metadata$action = 'INSERT'
+
+  union all
+
+  select
+      sha2(concat_ws('|','PARQUET',file_name,coalesce(payload:order_id::string,payload:id::string)),256) as ingest_key,
+      'PARQUET' as source_format,
+      file_name,
+      load_id,
+      try_cast(coalesce(payload:order_id::string,payload:id::string) as number) as order_id,
+      payload:customer_id::string as customer_id,
+      try_cast(payload:order_ts::string as timestamp_ntz) as order_ts,
+      try_cast(payload:amount::string as number(18,2)) as amount,
+      payload:status::string as status,
+      payload as raw_record,
+      case
+        when try_cast(coalesce(payload:order_id::string,payload:id::string) as number) is null then 'Invalid ORDER_ID'
+        when try_cast(payload:order_ts::string as timestamp_ntz) is null then 'Invalid ORDER_TS'
+        when try_cast(payload:amount::string as number(18,2)) is null then 'Invalid AMOUNT'
+        else null
+      end as error_reason
+  from RAW.STR_PARQUET
+  where metadata$action = 'INSERT'
+
+  union all
+
+  select
+      sha2(concat_ws('|','XML',file_name,get(xmlget(payload,'order_id'),'$')::string),256) as ingest_key,
+      'XML' as source_format,
+      file_name,
+      load_id,
+      try_cast(get(xmlget(payload,'order_id'),'$')::string as number) as order_id,
+      get(xmlget(payload,'customer_id'),'$')::string as customer_id,
+      try_cast(get(xmlget(payload,'order_ts'),'$')::string as timestamp_ntz) as order_ts,
+      try_cast(get(xmlget(payload,'amount'),'$')::string as number(18,2)) as amount,
+      get(xmlget(payload,'status'),'$')::string as status,
+      payload as raw_record,
+      case
+        when try_cast(get(xmlget(payload,'order_id'),'$')::string as number) is null then 'Invalid ORDER_ID'
+        when try_cast(get(xmlget(payload,'order_ts'),'$')::string as timestamp_ntz) is null then 'Invalid ORDER_TS'
+        when try_cast(get(xmlget(payload,'amount'),'$')::string as number(18,2)) is null then 'Invalid AMOUNT'
+        else null
+      end as error_reason
+  from RAW.STR_XML
+  where metadata$action = 'INSERT'
+  ;
+
+  insert into OPS.DLQ_ORDERS
+  (
+    source_format, file_name, row_key, error_reason, raw_record, load_id
+  )
+  select
+    source_format, file_name, ingest_key, error_reason, raw_record, load_id
+  from TMP_ORDERS
+  where error_reason is not null
+  ;
+
+  merge into CURATED.ORDERS tgt
+  using (
+    select *
+    from TMP_ORDERS
+    where error_reason is null
+  ) src
+  on tgt.ingest_key = src.ingest_key
+  when matched then update set
+    tgt.order_id = src.order_id,
+    tgt.customer_id = src.customer_id,
+    tgt.order_ts = src.order_ts,
+    tgt.amount = src.amount,
+    tgt.status = src.status,
+    tgt.file_name = src.file_name,
+    tgt.load_id = src.load_id,
+    tgt.updated_ts = current_timestamp()
+  when not matched then insert
+  (
+    ingest_key, source_format, order_id, customer_id, order_ts, amount, status, file_name, load_id
+  )
+  values
+  (
+    src.ingest_key, src.source_format, src.order_id, src.customer_id, src.order_ts, src.amount, src.status, src.file_name, src.load_id
+  )
+  ;
+
+  insert into OPS.LOAD_AUDIT
+  select
+    'ORDERS_PIPELINE',
+    uuid_string(),
+    source_format,
+    count_if(error_reason is null),
+    count_if(error_reason is not null),
+    'COMPLETED',
+    current_timestamp()
+  from TMP_ORDERS
+  group by source_format
+  ;
+
+  return 'SUCCESS';
+
+end;
+$$;
+
+create or replace task OPS.TASK_PROCESS_ORDERS
+  user_task_managed_initial_warehouse_size = 'XSMALL'
+  schedule = '1 minute'
+  when
+    system$stream_has_data('RAW.STR_CSV')
+    or system$stream_has_data('RAW.STR_JSON')
+    or system$stream_has_data('RAW.STR_PARQUET')
+    or system$stream_has_data('RAW.STR_XML')
+as
+  call OPS.SP_PROCESS_ORDERS();
+
+alter task OPS.TASK_PROCESS_ORDERS resume;
+
+
+"fulfillment": {
+    "warehouse_id": "WH-AUSTIN-01",
+    "carrier": "UPS",
+    "tracking_number": "1Z999AA10123456784",
+    "estimated_delivery": "2024-01-18",
+    "events": [
+      { "ts": "2024-01-15T18:00:00Z", "status": "picked" },
+      { "ts": "2024-01-16T06:30:00Z", "status": "in_transit" }
+    ]
+  },
+
+ CREATE TABLE fulfillment (
+warehouse_id   INT,
+"carrieR VARCHAR2 (26) ,
+  TRACKING_NUMBER  INT,
+ESTIAMTED_DELIVERY tIMESTAMP,
+
+
+
+"EVENTS":
+{
+EVENT _STATUS" 
+}
+
+
+FULFILLMENT
+FULFILLMENT_ID
+
+
+
+
+
+
+
+
+
+
+
+_data_model/dimension_tables/fact_tables.sql
+Create snowflake Table
+
+Create Table Customers (
+	 Customer_id int,
+	 first_name varchar (100),
+	 last_name  varchar(100),
+	 email varchar   (200),
+	 phone varchar(20),
+	 address varchar(500)
+	 );
+
+     Product Table-----
+	 create table Products (
+	 product_id Number,
+	 Product_name varchar(200),
+	 category_id Number,
+	 PriceNumber Number
+	 );
+
+      Orders Table-----
+	 Create Table orders (
+	 order_id Number ,
+	 Customer_id Number,
+	 order_date date,
+	 total_amount Number(10,2)
+	 );
+
+-----   -  order Items Table
+	 
+	 Create Table order_items(
+	 order_item_id Number ,
+	 Order_ID Number,
+	 Product_id Number,
+	 quantity Number,
+	 item_Price Number(10,2)
+	 );
+
+     ADD Comments Metadata
+	 
+	 SQL
+	 
+	 COMMENT ON Table Customers IS 'Stores Customers information';
+	 COMMENT ON Column Customers.email is'Customer email address';
+
+      Create  Table Sales_summary AS
+		SELECT
+		
+		O.order_id,
+		c.first_name,
+		p.product_name,
+		oi.quantity,
+		oi.item_Price,
+		o.order_date
+		from orders O
+		JOIN Customers C
+		ONo.customer_id = c.customer_id
+		join order_items oi
+		ON
+		O.ORDER_ID = Oi.order_id
+		JOIN Products P
+		ON
+		OI.PRODUCT_ID = P.Product_id;
+
+
+
+
+
+
+      
+------
+-- 1) DATABASE AND SCHEMAS
+-- =========================================================
+create or replace database ECOMMERCE_DB
+comment = 'E-commerce domain model for conceptual, logical, and physical modeling assignment';
+
+use database ECOMMERCE_DB;
+
+create or replace schema CORE
+comment = 'Normalized 3NF core model';
+
+create or replace schema MART
+comment = 'Dimensional/star schema for analytics';
+
+create or replace schema STAGE
+comment = 'Landing/staging tables and streams for SCD processing';
+
+-- =========================================================
+-- 2) CORE / NORMALIZED MODEL (3NF)
+-- =========================================================
+use schema CORE;
+
+create or replace table CUSTOMER (
+    CUSTOMER_ID           number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate customer identifier',
+    FULL_NAME             varchar(200) not null comment 'Customer full name',
+    EMAIL                 varchar(320) not null comment 'Customer email address',
+    PHONE                 varchar(50) comment 'Customer phone number',
+    CREATED_DATE          date not null default current_date() comment 'Date customer record was created',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    UPDATED_TS            timestamp_ntz comment 'Row last update timestamp',
+    SOURCE_SYSTEM         varchar(100) default 'ECOM_APP' comment 'Upstream source system name',
+    constraint PK_CUSTOMER primary key (CUSTOMER_ID),
+    constraint UQ_CUSTOMER_EMAIL unique (EMAIL)
+)
+comment = 'Master customer table';
+
+create or replace table ADDRESS (
+    ADDRESS_ID            number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate address identifier',
+    CUSTOMER_ID           number(38,0) not null comment 'Customer owning this address',
+    ADDRESS_TYPE          varchar(30) not null comment 'Address type such as BILLING or SHIPPING',
+    LINE1                 varchar(250) not null comment 'Address line 1',
+    CITY                  varchar(100) not null comment 'City',
+    STATE                 varchar(100) comment 'State or province',
+    COUNTRY               varchar(100) not null comment 'Country',
+    POSTAL_CODE           varchar(30) comment 'Postal or ZIP code',
+    IS_CURRENT            boolean not null default true comment 'Flag for active customer address',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    UPDATED_TS            timestamp_ntz comment 'Row last update timestamp',
+    constraint PK_ADDRESS primary key (ADDRESS_ID),
+    constraint FK_ADDRESS_CUSTOMER foreign key (CUSTOMER_ID) references CUSTOMER(CUSTOMER_ID)
+)
+comment = 'Customer addresses';
+
+create or replace table CATEGORY (
+    CATEGORY_ID           number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate category identifier',
+    CATEGORY_NAME         varchar(150) not null comment 'Category name',
+    PARENT_CATEGORY_ID    number(38,0) comment 'Parent category for hierarchy',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    constraint PK_CATEGORY primary key (CATEGORY_ID)
+)
+comment = 'Product category hierarchy';
+
+create or replace table PRODUCT (
+    PRODUCT_ID            number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate product identifier',
+    SKU                   varchar(100) not null comment 'Business product code',
+    PRODUCT_NAME          varchar(250) not null comment 'Display name of product',
+    CATEGORY_ID           number(38,0) not null comment 'Product category',
+    UNIT_PRICE            number(12,2) not null comment 'Current standard unit price',
+    PRODUCT_STATUS        varchar(30) not null default 'ACTIVE' comment 'Lifecycle status',
+    BRAND                 varchar(100) comment 'Brand name',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    UPDATED_TS            timestamp_ntz comment 'Row last update timestamp',
+    SOURCE_SYSTEM         varchar(100) default 'ECOM_APP' comment 'Upstream source system name',
+    constraint PK_PRODUCT primary key (PRODUCT_ID),
+    constraint UQ_PRODUCT_SKU unique (SKU),
+    constraint FK_PRODUCT_CATEGORY foreign key (CATEGORY_ID) references CATEGORY(CATEGORY_ID)
+)
+comment = 'Product master';
+
+create or replace table WAREHOUSE (
+    WAREHOUSE_ID          number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate warehouse identifier',
+    WAREHOUSE_NAME        varchar(150) not null comment 'Warehouse name',
+    CITY                  varchar(100) not null comment 'Warehouse city',
+    STATE                 varchar(100) comment 'Warehouse state or province',
+    COUNTRY               varchar(100) not null comment 'Warehouse country',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    constraint PK_WAREHOUSE primary key (WAREHOUSE_ID)
+)
+comment = 'Warehouse master';
+
+create or replace table INVENTORY (
+    WAREHOUSE_ID          number(38,0) not null comment 'Warehouse identifier',
+    PRODUCT_ID            number(38,0) not null comment 'Product identifier',
+    ON_HAND_QTY           number(10,0) not null default 0 comment 'Physical quantity on hand',
+    RESERVED_QTY          number(10,0) not null default 0 comment 'Reserved quantity for open orders',
+    REORDER_POINT         number(10,0) not null default 0 comment 'Threshold for replenishment',
+    LAST_UPDATED_TS       timestamp_ntz not null default current_timestamp() comment 'Last inventory refresh timestamp',
+    constraint PK_INVENTORY primary key (WAREHOUSE_ID, PRODUCT_ID),
+    constraint FK_INVENTORY_WAREHOUSE foreign key (WAREHOUSE_ID) references WAREHOUSE(WAREHOUSE_ID),
+    constraint FK_INVENTORY_PRODUCT foreign key (PRODUCT_ID) references PRODUCT(PRODUCT_ID)
+)
+comment = 'Inventory by warehouse and product';
+
+create or replace table ORDER_HEADER (
+    ORDER_ID              number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate order identifier',
+    CUSTOMER_ID           number(38,0) not null comment 'Customer placing the order',
+    BILLING_ADDRESS_ID    number(38,0) not null comment 'Billing address for the order',
+    SHIPPING_ADDRESS_ID   number(38,0) not null comment 'Shipping address for the order',
+    ORDER_TS              timestamp_ntz not null comment 'Order creation timestamp',
+    ORDER_STATUS          varchar(30) not null comment 'Order lifecycle status',
+    ORDER_TOTAL           number(12,2) not null comment 'Total order amount',
+    CURRENCY_CODE         varchar(10) not null default 'USD' comment 'Transaction currency',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    UPDATED_TS            timestamp_ntz comment 'Row last update timestamp',
+    constraint PK_ORDER_HEADER primary key (ORDER_ID),
+    constraint FK_ORDER_CUSTOMER foreign key (CUSTOMER_ID) references CUSTOMER(CUSTOMER_ID),
+    constraint FK_ORDER_BILLING_ADDRESS foreign key (BILLING_ADDRESS_ID) references ADDRESS(ADDRESS_ID),
+    constraint FK_ORDER_SHIPPING_ADDRESS foreign key (SHIPPING_ADDRESS_ID) references ADDRESS(ADDRESS_ID)
+)
+cluster by (to_date(ORDER_TS))
+comment = 'Order header table';
+
+create or replace table ORDER_ITEM (
+    ORDER_ID              number(38,0) not null comment 'Order identifier',
+    ORDER_LINE_NO         number(10,0) not null comment 'Line number within order',
+    PRODUCT_ID            number(38,0) not null comment 'Product sold on the line',
+    QUANTITY              number(10,0) not null comment 'Units ordered',
+    UNIT_PRICE            number(12,2) not null comment 'Unit price at transaction time',
+    DISCOUNT_AMT          number(12,2) not null default 0 comment 'Discount applied to the line',
+    TAX_AMT               number(12,2) not null default 0 comment 'Tax applied to the line',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    constraint PK_ORDER_ITEM primary key (ORDER_ID, ORDER_LINE_NO),
+    constraint FK_ORDER_ITEM_ORDER foreign key (ORDER_ID) references ORDER_HEADER(ORDER_ID),
+    constraint FK_ORDER_ITEM_PRODUCT foreign key (PRODUCT_ID) references PRODUCT(PRODUCT_ID)
+)
+cluster by (PRODUCT_ID, ORDER_ID)
+comment = 'Order line items';
+
+create or replace table PAYMENT (
+    PAYMENT_ID            number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate payment identifier',
+    ORDER_ID              number(38,0) not null comment 'Order associated to payment',
+    PAYMENT_TS            timestamp_ntz not null comment 'Payment timestamp',
+    PAYMENT_METHOD        varchar(50) not null comment 'Method such as CARD, WALLET, UPI, COD',
+    PAYMENT_AMOUNT        number(12,2) not null comment 'Payment amount',
+    PAYMENT_STATUS        varchar(30) not null comment 'Payment status',
+    PROVIDER_REFERENCE    varchar(150) comment 'External processor reference',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    constraint PK_PAYMENT primary key (PAYMENT_ID),
+    constraint UQ_PAYMENT_PROVIDER_REF unique (PROVIDER_REFERENCE),
+    constraint FK_PAYMENT_ORDER foreign key (ORDER_ID) references ORDER_HEADER(ORDER_ID)
+)
+cluster by (ORDER_ID)
+comment = 'Order payments';
+
+create or replace table RETURN_HEADER (
+    RETURN_ID             number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate return identifier',
+    ORDER_ID              number(38,0) not null comment 'Order being returned',
+    RETURN_TS             timestamp_ntz not null comment 'Return creation timestamp',
+    RETURN_STATUS         varchar(30) not null comment 'Return lifecycle status',
+    REFUND_AMOUNT         number(12,2) not null default 0 comment 'Approved refund amount',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    constraint PK_RETURN_HEADER primary key (RETURN_ID),
+    constraint FK_RETURN_ORDER foreign key (ORDER_ID) references ORDER_HEADER(ORDER_ID)
+)
+comment = 'Return header table';
+
+create or replace table RETURN_ITEM (
+    RETURN_ID             number(38,0) not null comment 'Return identifier',
+    ORDER_ID              number(38,0) not null comment 'Original order identifier',
+    ORDER_LINE_NO         number(10,0) not null comment 'Original order line number',
+    RETURN_QTY            number(10,0) not null comment 'Quantity returned',
+    RETURN_REASON         varchar(200) comment 'Reason for return',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    constraint PK_RETURN_ITEM primary key (RETURN_ID, ORDER_ID, ORDER_LINE_NO),
+    constraint FK_RETURN_ITEM_HEADER foreign key (RETURN_ID) references RETURN_HEADER(RETURN_ID),
+    constraint FK_RETURN_ITEM_ORDER_LINE foreign key (ORDER_ID, ORDER_LINE_NO) references ORDER_ITEM(ORDER_ID, ORDER_LINE_NO)
+)
+comment = 'Returned items at order-line grain';
+
+-- =======================
+-- 3) DIMENSIONAL MODEL / STAR SCHEMA
+-- =======================
+use schema MART;
+
+create or replace table DIM_DATE (
+    DATE_KEY              number(8,0) not null comment 'YYYYMMDD surrogate date key',
+    FULL_DATE             date not null comment 'Calendar date',
+    DAY_NAME              varchar(20) not null comment 'Day name',
+    WEEK_NO               number(2,0) not null comment 'Week number',
+    MONTH_NO              number(2,0) not null comment 'Month number',
+    MONTH_NAME            varchar(20) not null comment 'Month name',
+    QUARTER_NO            number(1,0) not null comment 'Quarter number',
+    YEAR_NO               number(4,0) not null comment 'Calendar year',
+    constraint PK_DIM_DATE primary key (DATE_KEY),
+    constraint UQ_DIM_DATE_FULL_DATE unique (FULL_DATE)
+)
+comment = 'Date dimension';
+
+create or replace table DIM_GEOGRAPHY (
+    GEOGRAPHY_KEY         number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate geography key',
+    CITY                  varchar(100) comment 'City',
+    STATE                 varchar(100) comment 'State or province',
+    COUNTRY               varchar(100) not null comment 'Country',
+    POSTAL_CODE           varchar(30) comment 'Postal code',
+    REGION                varchar(100) comment 'Business reporting region',
+    constraint PK_DIM_GEOGRAPHY primary key (GEOGRAPHY_KEY)
+)
+comment = 'Geography dimension';
+
+create or replace table DIM_CUSTOMER (
+    CUSTOMER_KEY          number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate customer dimension key',
+    CUSTOMER_ID           number(38,0) not null comment 'Business customer identifier from source',
+    FULL_NAME             varchar(200) not null comment 'Customer full name',
+    EMAIL                 varchar(320) not null comment 'Customer email',
+    PHONE                 varchar(50) comment 'Customer phone number',
+    CITY                  varchar(100) comment 'Current or historical city',
+    STATE                 varchar(100) comment 'Current or historical state',
+    COUNTRY               varchar(100) comment 'Current or historical country',
+    POSTAL_CODE           varchar(30) comment 'Current or historical postal code',
+    SEGMENT               varchar(50) comment 'Customer segment',
+    LOYALTY_TIER          varchar(50) comment 'Loyalty tier',
+    EFFECTIVE_START_TS    timestamp_ntz not null comment 'SCD2 effective start timestamp',
+    EFFECTIVE_END_TS      timestamp_ntz not null comment 'SCD2 effective end timestamp',
+    IS_CURRENT            boolean not null default true comment 'Current row flag',
+    ROW_HASH              varchar(64) comment 'Hash of tracked attributes for change detection',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    constraint PK_DIM_CUSTOMER primary key (CUSTOMER_KEY),
+    constraint UQ_DIM_CUSTOMER_BK_VER unique (CUSTOMER_ID, EFFECTIVE_START_TS)
+)
+cluster by (CUSTOMER_ID, IS_CURRENT)
+comment = 'Customer dimension with SCD2 support';
+
+create or replace table DIM_PRODUCT (
+    PRODUCT_KEY           number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate product dimension key',
+    PRODUCT_ID            number(38,0) not null comment 'Business product identifier from source',
+    SKU                   varchar(100) not null comment 'Business SKU',
+    PRODUCT_NAME          varchar(250) not null comment 'Product name',
+    CATEGORY_NAME         varchar(150) comment 'Denormalized category name',
+    BRAND                 varchar(100) comment 'Brand name',
+    PRICE_BAND            varchar(50) comment 'Analytical price band',
+    PRODUCT_STATUS        varchar(30) comment 'Lifecycle status',
+    EFFECTIVE_START_TS    timestamp_ntz not null comment 'SCD2 effective start timestamp',
+    EFFECTIVE_END_TS      timestamp_ntz not null comment 'SCD2 effective end timestamp',
+    IS_CURRENT            boolean not null default true comment 'Current row flag',
+    ROW_HASH              varchar(64) comment 'Hash of tracked attributes for change detection',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    constraint PK_DIM_PRODUCT primary key (PRODUCT_KEY),
+    constraint UQ_DIM_PRODUCT_BK_VER unique (PRODUCT_ID, EFFECTIVE_START_TS)
+)
+cluster by (PRODUCT_ID, IS_CURRENT)
+comment = 'Product dimension with SCD2 support';
+
+create or replace table FACT_ORDERS (
+    FACT_ORDER_KEY        number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate fact row key',
+    ORDER_ID              number(38,0) not null comment 'Degenerate order identifier',
+    CUSTOMER_KEY          number(38,0) not null comment 'Customer dimension key',
+    ORDER_DATE_KEY        number(8,0) not null comment 'Order date key',
+    GEOGRAPHY_KEY         number(38,0) not null comment 'Geography dimension key',
+    ORDER_STATUS          varchar(30) comment 'Order status at load time',
+    ORDER_COUNT           number(10,0) not null default 1 comment 'Atomic order count',
+    ORDER_TOTAL           number(12,2) not null comment 'Order total amount',
+    PAYMENT_TOTAL         number(12,2) not null default 0 comment 'Aggregated payment amount',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    constraint PK_FACT_ORDERS primary key (FACT_ORDER_KEY),
+    constraint FK_FACT_ORDERS_CUSTOMER foreign key (CUSTOMER_KEY) references DIM_CUSTOMER(CUSTOMER_KEY),
+    constraint FK_FACT_ORDERS_DATE foreign key (ORDER_DATE_KEY) references DIM_DATE(DATE_KEY),
+    constraint FK_FACT_ORDERS_GEOGRAPHY foreign key (GEOGRAPHY_KEY) references DIM_GEOGRAPHY(GEOGRAPHY_KEY)
+)
+cluster by (ORDER_DATE_KEY)
+comment = 'Order-level fact table';
+
+create or replace table FACT_ORDER_ITEMS (
+    FACT_ORDER_ITEM_KEY   number(38,0) autoincrement start 1 increment 1 not null comment 'Surrogate fact row key',
+    ORDER_ID              number(38,0) not null comment 'Degenerate order identifier',
+    ORDER_LINE_NO         number(10,0) not null comment 'Order line number',
+    CUSTOMER_KEY          number(38,0) not null comment 'Customer dimension key',
+    PRODUCT_KEY           number(38,0) not null comment 'Product dimension key',
+    DATE_KEY              number(8,0) not null comment 'Transaction date key',
+    GEOGRAPHY_KEY         number(38,0) not null comment 'Geography dimension key',
+    QUANTITY              number(10,0) not null comment 'Units sold',
+    GROSS_SALES_AMT       number(12,2) not null comment 'Quantity multiplied by unit price',
+    DISCOUNT_AMT          number(12,2) not null default 0 comment 'Discount amount',
+    TAX_AMT               number(12,2) not null default 0 comment 'Tax amount',
+    NET_SALES_AMT         number(12,2) not null comment 'Net sales including tax and discount logic',
+    RETURN_QTY            number(10,0) not null default 0 comment 'Units returned',
+    REFUND_AMT            number(12,2) not null default 0 comment 'Refund amount',
+    CREATED_TS            timestamp_ntz not null default current_timestamp() comment 'Row creation timestamp',
+    constraint PK_FACT_ORDER_ITEMS primary key (FACT_ORDER_ITEM_KEY),
+    constraint FK_FACT_ITEMS_CUSTOMER foreign key (CUSTOMER_KEY) references DIM_CUSTOMER(CUSTOMER_KEY),
+    constraint FK_FACT_ITEMS_PRODUCT foreign key (PRODUCT_KEY) references DIM_PRODUCT(PRODUCT_KEY),
+    constraint FK_FACT_ITEMS_DATE foreign key (DATE_KEY) references DIM_DATE(DATE_KEY),
+    constraint FK_FACT_ITEMS_GEOGRAPHY foreign key (GEOGRAPHY_KEY) references DIM_GEOGRAPHY(GEOGRAPHY_KEY)
+)
+cluster by (DATE_KEY, PRODUCT_KEY)
+comment = 'Order-item-level fact table';
+
+-- ====================
+-- 4) DENORMALIZED ANALYTICAL SUMMARY
+-- ===================
+create or replace dynamic table DAILY_PRODUCT_SALES_SUMMARY
+target_lag = '1 hour'
+warehouse = COMPUTE_WH
+comment = 'Denormalized daily product sales summary for dashboards'
+as
+select
+    to_date(oh.ORDER_TS)                                             as SALES_DATE,
+    oi.PRODUCT_ID                                                    as PRODUCT_ID,
+    coalesce(sa.CITY, 'UNKNOWN')                                     as CITY,
+    coalesce(sa.STATE, 'UNKNOWN')                                    as STATE,
+    coalesce(sa.COUNTRY, 'UNKNOWN')                                  as COUNTRY,
+    count(distinct oh.ORDER_ID)                                      as ORDERS_COUNT,
+    sum(oi.QUANTITY)                                                 as UNITS_SOLD,
+    sum(oi.QUANTITY * oi.UNIT_PRICE)                                 as GROSS_SALES_AMT,
+    sum(oi.DISCOUNT_AMT)                                             as DISCOUNT_AMT,
+    sum((oi.QUANTITY * oi.UNIT_PRICE) - oi.DISCOUNT_AMT + oi.TAX_AMT) as NET_SALES_AMT,
+    sum(coalesce(ri.RETURN_QTY, 0))                                  as RETURN_UNITS,
+    sum(coalesce(ri.RETURN_QTY * oi.UNIT_PRICE, 0))                  as REFUND_AMT
+from CORE.ORDER_HEADER oh
+join CORE.ORDER_ITEM oi
+  on oh.ORDER_ID = oi.ORDER_ID
+left join CORE.ADDRESS sa
+  on oh.SHIPPING_ADDRESS_ID = sa.ADDRESS_ID
+left join CORE.RETURN_ITEM ri
+  on oi.ORDER_ID = ri.ORDER_ID
+ and oi.ORDER_LINE_NO = ri.ORDER_LINE_NO
+group by
+    to_date(oh.ORDER_TS),
+    oi.PRODUCT_ID,
+    coalesce(sa.CITY, 'UNKNOWN'),
+    coalesce(sa.STATE, 'UNKNOWN'),
+    coalesce(sa.COUNTRY, 'UNKNOWN');
+
+-- ====================
+-- 5) STAGING TABLES + STREAMS FOR SCD2
+-- ============================
+use schema STAGE;
+
+create or replace table STG_CUSTOMER (
+    CUSTOMER_ID            number(38,0) not null comment 'Business customer identifier',
+    FULL_NAME              varchar(200) not null comment 'Customer full name',
+    EMAIL                  varchar(320) not null comment 'Customer email',
+    PHONE                  varchar(50) comment 'Customer phone',
+    CITY                   varchar(100) comment 'City',
+    STATE                  varchar(100) comment 'State or province',
+    COUNTRY                varchar(100) comment 'Country',
+    POSTAL_CODE            varchar(30) comment 'Postal code',
+    SEGMENT                varchar(50) comment 'Customer segment',
+    LOYALTY_TIER           varchar(50) comment 'Loyalty tier',
+    SOURCE_SYSTEM          varchar(100) default 'ECOM_APP' comment 'Source system name',
+    INGEST_TS              timestamp_ntz not null default current_timestamp() comment 'Landing timestamp'
+)
+comment = 'Customer staging table for SCD processing';
+
+create or replace stream STG_CUSTOMER_STREAM
+on table STG_CUSTOMER
+append_only = false
+comment = 'Change stream for staged customer records';
+
+create or replace table STG_PRODUCT (
+    PRODUCT_ID             number(38,0) not null comment 'Business product identifier',
+    SKU                    varchar(100) not null comment 'Business SKU',
+    PRODUCT_NAME           varchar(250) not null comment 'Product name',
+    CATEGORY_NAME          varchar(150) comment 'Category name',
+    BRAND                  varchar(100) comment 'Brand',
+    PRICE_BAND             varchar(50) comment 'Analytical price band',
+    PRODUCT_STATUS         varchar(30) comment 'Lifecycle status',
+    SOURCE_SYSTEM          varchar(100) default 'ECOM_APP' comment 'Source system name',
+    INGEST_TS              timestamp_ntz not null default current_timestamp() comment 'Landing timestamp'
+)
+comment = 'Product staging table for SCD processing';
+
+create or replace stream STG_PRODUCT_STREAM
+on table STG_PRODUCT
+append_only = false
+comment = 'Change stream for staged product records';
+--------
+
+-- Code Generated by Sidekick is for learning and experimentation purposes only.
+-- filename: sample-insert-scripts.sql
+
+INSERT INTO Customers (Customer_id, first_name, last_name, email, phone, address)
+VALUES
+  (1, 'Ava',   'Sharma',  'ava.sharma@example.com',   '555-0101', '12 Park Ave, New York, NY'),
+  (2, 'Noah',  'Patel',   'noah.patel@example.com',   '555-0102', '88 Lake St, Chicago, IL'),
+  (3, 'Mia',   'Johnson', 'mia.johnson@example.com',  '555-0103', '45 Ocean Dr, Miami, FL'),
+  (4, 'Liam',  'Brown',   'liam.brown@example.com',   '555-0104', '9 Hill Rd, Austin, TX'),
+  (5, 'Sophia','Chen',    'sophia.chen@example.com',  '555-0105', '101 Maple St, Seattle, WA');
+
+INSERT INTO Products (product_id, Product_name, category_id, PriceNumber)
+VALUES
+  (101, 'Wireless Mouse',      10, 25),
+  (102, 'Mechanical Keyboard', 10, 79),
+  (103, 'USB-C Hub',           11, 34),
+  (104, 'Laptop Stand',        11, 42),
+  (105, 'Noise Cancelling Headphones', 12, 149);
+  
+  describe table products;
+
+INSERT INTO Orders (order_id, Customer_id, order_date, total_amount)
+VALUES
+  (1001, 1, '2026-05-01 10:15:00', 105.48),
+  (1002, 2, '2026-05-02 14:20:00', 114.98),
+  (1003, 3, '2026-05-03 09:05:00', 149.99),
+  (1004, 1, '2026-05-04 16:40:00', 67.98),
+  (1005, 5, '2026-05-05 11:30:00', 234.48);
+
+INSERT INTO order_items (order_item_id, Order_ID, Product_id, quantity, item_Price)
+VALUES
+  (1, 1001, 101, 2, 25.99),
+  (2, 1001, 103, 1, 34.99),
+  (3, 1002, 102, 1, 79.50),
+  (4, 1002, 104, 1, 42.00),
+  (5, 1003, 105, 1, 149.99),
+  (6, 1004, 101, 1, 25.99),
+  (7, 1004, 103, 1, 34.99),
+  (8, 1005, 102, 2, 79.50),
+  (9, 1005, 104, 1, 42.00),
+  (10, 1005, 103, 1, 34.99);
+
+
+
+select * from products;
+select * from orders;
+select * from customers;
+select * from order_items;
+
+
+
+
+
+ Suppose an organization stores customer data
+
+ CREATE OR REPLACE TABLE CUSTOMER1 (
+    CUSTOMER_ID NUMBER PRIMARY KEY,
+    FIRST_NAME VARCHAR(100),
+    LAST_NAME VARCHAR(100),
+    EMAIL VARCHAR(200),
+    PHONE VARCHAR(20),
+    SSN VARCHAR(20),
+    AGE NUMBER,
+    CITY VARCHAR(100),
+    STATE VARCHAR(100),
+    COUNTRY VARCHAR(100),
+    CREATED_DATE TIMESTAMP_NTZ,
+    UPDATED_DATE TIMESTAMP_NTZ
+);
+
+INSERT INTO CUSTOMER1 VALUES
+(101,'Anil','Kumar','anil@gmail.com',
+'9876543210','123-45-6789',
+30,'Hyderabad','Telangana','India',
+CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+ 
+(102,'Ravi','Teja','ravi@gmail.com',
+'9876543211','234-56-7890',
+28,'Bangalore','Karnataka','India',
+CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+ 
+(103,'Suresh','Reddy','suresh@gmail.com',
+'9876543212','345-67-8901',
+35,'Chennai','Tamil Nadu','India',
+CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+ 
+(104,'Priya','Sharma','priya@gmail.com',
+'9876543213','456-78-9012',
+27,'Mumbai','Maharashtra','India',
+CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+ 
+(105,'Kiran','Patel','kiran@gmail.com',
+'9876543214','567-89-0123',
+32,'Pune','Maharashtra','India',
+CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+
+Data quality
+
+
+DQ validation 
+
+Selcet * from customer1 where email is NULL;
+
+
+Duplicate check
+
+SELECT Customer_id
+count(*)
+from customer1
+group by customer_id
+having count(*)>1;
+
+
+DYNAMIC Data MASKING 
+
+Email masking 
+CREATE OR REPLACE MASKING POLICY EMAIL_MASK
+AS (VAL STRING)
+RETURNS STRING ->
+CASE
+WHEN CURRENT_ROLE() IN ('ADMIN_ROLE')
+THEN VAL
+ELSE '*****@gmail.com'
+END;
+
+
+
+FOR RBAC
+
+CREATE ROLE ANALYST_ROLE;
+
+GRANT READ ACCESS
+GRANT SELECT 
+ON TABLE CUSTOMER1
+TO ROLE ANALYST_ROLE;
+
+
+
+
+
+
+_cdc/strams_tasks.sql
+
+Create STREAM CUSTOMER_STREAM
+ON TABLE CUSTOMER;
+
+MERGE INTO CUSTOMER_TARGET T
+USING CUSTOMER_STREAMS S
+ON T.ID=S.ID
+
+WHEN MATCHED THEN
+UPDATE SET
+NAME=S.NAME
+WHEN NOT MATCHED THEN
+INSERT(ID,NAME)
+VALUES(S.ID,S.NAME);
+
+
